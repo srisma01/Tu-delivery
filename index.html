@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>TU DELIVERY</title>
+<style>
+:root{color-scheme:light dark;--bg:#fff;--fg:#000;--soft:#f3f3f3;--o:#ff6a00}
+@media(prefers-color-scheme:dark){:root{--bg:#000;--fg:#fff;--soft:#1d1d1d}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.4 system-ui,sans-serif;padding-bottom:env(safe-area-inset-bottom)}
+header{background:var(--o);color:#000;padding:calc(16px + env(safe-area-inset-top)) 16px 20px;border-radius:0 0 28px 28px;font-size:1.8rem;font-weight:800}
+main{max-width:460px;margin:auto;padding:12px 16px}
+nav{display:flex;gap:6px;overflow-x:auto}
+input,select,button{font:inherit;padding:12px;border-radius:14px;border:1px solid #888;background:var(--bg);color:var(--fg)}
+input,select,.big{width:100%;margin:5px 0}
+.pri{background:var(--o);color:#000;border:0;font-weight:800}
+.card{background:var(--soft);border-radius:18px;padding:14px;margin:12px 0}
+.card input{width:80px}
+#msg{color:var(--o);font-weight:700}
+</style>
+</head>
+<body>
+<header>TU DELIVERY</header>
+<main><p id="msg" role="alert"></p><div id="app">Cargando…</div></main>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
+<script>
+const db=supabase.createClient("https://cbbavathazccfqzaypjb.supabase.co","sb_publishable_SdxdK9IzUqUgyTszeiyeTw_Bx7pI0Z9");
+const $=id=>document.getElementById(id),val=id=>$(id).value.trim();
+const esc=t=>String(t??"").replace(/[&<>"']/g,c=>"&#"+c.charCodeAt(0)+";");
+const say=t=>{$("msg").textContent=t;if(t)scrollTo(0,0)};
+let user=null,tab="home",stores=[],cart={},cartStore=null,request=null,recovering=false;
+const input=(id,ph,type="text")=>`<input id="${id}" type="${type}" placeholder="${ph}" aria-label="${ph}">`;
+const btn=(act,text,id="",cls="big")=>`<button class="${cls}" data-act="${act}" data-id="${id}">${text}</button>`;
+const run=async q=>{const {data,error}=await q;if(error){say("Error: "+error.message);throw error}return data};
+const NEXT={pendiente:["aceptado","Aceptar"],aceptado:["preparando","Empezar a preparar"],preparando:["listo","Pedido listo"],asignado:["retirado","Retiré el pedido"],retirado:["en_camino","Voy en camino"],en_camino:["entregado","Entregado"]};
+const orders=(col,id)=>run(db.from("orders").select("*,order_items(*),stores(name,address)").eq(col,id).order("created_at",{ascending:false}));
+const card=(o,buttons="")=>`<div class="card"><b>${esc(o.stores?.name)}</b><br>Estado: ${o.status.replace("_"," ")}<br>${o.order_items.map(i=>`${i.qty} × ${esc(i.name)}`).join("<br>")}<br>Total: $ ${o.total}<br>Entrega: ${esc(o.address)}${o.note?`<br>Nota: ${esc(o.note)}`:""}<br>${buttons}</div>`;
+const step=(o,allowed)=>allowed.includes(o.status)?btn("status:"+NEXT[o.status][0],NEXT[o.status][1],o.id,"big pri"):"";
+
+const views={
+ async home(){
+  stores=await run(db.from("stores").select("*,products(*)").eq("approved",true));
+  const total=()=>{const s=stores.find(x=>x.id==cartStore);return s?s.products.reduce((a,p)=>a+(cart[p.id]||0)*p.price,0):0};
+  return (stores.map(s=>`<div class="card"><b>${esc(s.name)}</b> (${esc(s.category)})${s.is_open?"":" Cerrado"}<br>Envío $ ${s.delivery_fee}${s.products.filter(p=>p.available).map(p=>`<p>${esc(p.name)}, $ ${p.price}<br>${btn("less","−",p.id,"")} <b id="q${p.id}">${cart[p.id]||0}</b> ${btn("more","+",p.id,"")}</p>`).join("")}</div>`).join("")||"<p>Todavía no hay comercios aprobados.</p>")+input("address","Dirección de entrega")+input("note","Nota para el comercio")+`<p id="total">Productos: $ ${total()}</p>`+btn("order","Hacer pedido (pago en efectivo)","","big pri");
+ },
+ async mine(){return (await orders("client_id",user.id)).map(o=>card(o,o.status=="pendiente"?btn("status:cancelado","Cancelar",o.id):"")).join("")||"<p>Todavía no hiciste pedidos.</p>"},
+ async store(){
+  const s=await run(db.from("stores").select("*,products(*)").eq("owner_id",user.id).maybeSingle());
+  if(!s)return "<h2>Registrar mi local</h2>"+input("sname","Nombre")+input("cat","Rubro")+input("saddr","Dirección")+input("fee","Costo de envío","number")+btn("newstore","Enviar para aprobación","","big pri");
+  const list=await orders("store_id",s.id);
+  return `<h2>${esc(s.name)}</h2><p>${s.approved?"Aprobado":"Esperando aprobación"}</p>`+btn("open",s.is_open?"Abierto. Tocá para cerrar":"Cerrado. Tocá para abrir",s.id+":"+!s.is_open)+list.map(o=>card(o,step(o,["pendiente","aceptado","preparando"])+(o.status=="pendiente"?btn("status:rechazado","Rechazar",o.id):""))).join("")+"<h2>Productos</h2>"+s.products.map(p=>`<p>${esc(p.name)}, $ ${p.price} ${btn("avail",p.available?"Marcar agotado":"Reactivar",p.id+":"+!p.available,"")}</p>`).join("")+input("pname","Producto nuevo")+input("price","Precio","number")+btn("newproduct","Agregar",s.id);
+ },
+ async rider(){
+  const r=await run(db.from("riders").select("*").eq("id",user.id).maybeSingle());
+  if(!r)return `<h2>Ser repartidor</h2><select id="vehicle" aria-label="Vehículo"><option>Moto</option><option>Bicicleta</option><option>Auto</option><option>A pie</option></select>`+input("plate","Matrícula (si corresponde)")+btn("newrider","Enviar para aprobación","","big pri");
+  if(!r.approved)return "<p>Tu solicitud espera aprobación.</p>";
+  const free=await run(db.rpc("available_orders"));
+  return "<h2>Disponibles</h2>"+(free.map(f=>`<div class="card"><b>${esc(f.store_name)}</b><br>${esc(f.store_address)}<br>Ganancia $ ${f.fee}${btn("status:asignado","Aceptar entrega",f.order_id,"big pri")}</div>`).join("")||"<p>No hay pedidos listos.</p>")+"<h2>Mis entregas</h2>"+(await orders("rider_id",user.id)).map(o=>card(o,step(o,["asignado","retirado","en_camino"]))).join("");
+ }
+};
+async function render(){
+ if(recovering){$("app").innerHTML=input("newpw","Contraseña nueva","password")+btn("newpw","Guardar","","big pri");return}
+ if(!user){$("app").innerHTML=input("name","Nombre (solo si creás la cuenta)")+input("email","Correo","email")+input("pw","Contraseña (mínimo 8)","password")+btn("in","Iniciar sesión","","big pri")+btn("up","Crear cuenta")+btn("forgot","Olvidé mi contraseña");return}
+ const nav=[["home","Comidas"],["mine","Mis pedidos"],["store","Mi local"],["rider","Repartir"]];
+ const current=tab,html=await views[current]();
+ if(current==tab&&user)$("app").innerHTML=`<nav>${nav.map(([k,t])=>btn("tab",t,k,k==tab?"pri":"")).join("")}</nav>${html}`+btn("out","Cerrar sesión");
+}
+const actions={
+ async tab(id){tab=id},
+ async in(){await run(db.auth.signInWithPassword({email:val("email"),password:val("pw")}))},
+ async up(){if(!val("name")||val("pw").length<8)return say("Escribí tu nombre y una contraseña de 8 o más caracteres.");await run(db.auth.signUp({email:val("email"),password:val("pw"),options:{data:{full_name:val("name")},emailRedirectTo:location.href.split("#")[0]}}));say("Revisá tu correo para confirmar la cuenta.");return "stay"},
+ async forgot(){if(!val("email"))return say("Escribí tu correo.");await run(db.auth.resetPasswordForEmail(val("email"),{redirectTo:location.href.split("#")[0]}));say("Si la cuenta existe, te llegará un correo.");return "stay"},
+ async newpw(){await run(db.auth.updateUser({password:val("newpw")}));recovering=false},
+ async out(){await run(db.auth.signOut());cart={};tab="home"},
+ async more(id,d=1){
+  const s=stores.find(x=>x.products.some(p=>p.id==id));if(cartStore!=s.id){Object.keys(cart).forEach(k=>$("q"+k)&&($("q"+k).textContent=0));cart={};cartStore=s.id}
+  cart[id]=Math.max(0,Math.min(50,(cart[id]||0)+d));request=null;$("q"+id).textContent=cart[id];
+  $("total").textContent="Productos: $ "+s.products.reduce((a,p)=>a+(cart[p.id]||0)*p.price,0);return "stay"},
+ async less(id){return actions.more(id,-1)},
+ async order(){const items=Object.entries(cart).filter(e=>e[1]).map(([product_id,qty])=>({product_id,qty}));if(!items.length||!val("address"))return say("Elegí productos y escribí la dirección.");request=request||crypto.randomUUID();await run(db.rpc("create_order",{p_request:request,p_store:cartStore,p_items:items,p_address:val("address"),p_note:val("note")}));cart={};request=null;tab="mine"},
+ async newstore(){if(!val("sname")||!val("cat")||!val("saddr"))return say("Completá todos los datos.");await run(db.from("stores").insert({owner_id:user.id,name:val("sname"),category:val("cat"),address:val("saddr"),delivery_fee:+val("fee")||0}))},
+ async open(id){const [s,v]=id.split(":");await run(db.from("stores").update({is_open:v=="true"}).eq("id",s))},
+ async avail(id){const [p,v]=id.split(":");await run(db.from("products").update({available:v=="true"}).eq("id",p))},
+ async newproduct(id){if(!val("pname")||!(+val("price")>0))return say("Escribí producto y precio.");await run(db.from("products").insert({store_id:id,name:val("pname"),price:+val("price")}))},
+ async newrider(){await run(db.from("riders").insert({id:user.id,vehicle:val("vehicle"),plate:val("plate")||null}))}
+};
+document.addEventListener("click",async e=>{
+ const b=e.target.closest("[data-act]");if(!b||b.disabled)return;
+ const [a,status]=b.dataset.act.split(":");say("");b.disabled=true;
+ try{
+  if(a=="status")await run(db.rpc("set_order_status",{p_order:b.dataset.id,p_status:status}));
+  else if(await actions[a](b.dataset.id)=="stay")return;
+  if($("msg").textContent)return;
+  await render();
+ }catch(x){if(!$("msg").textContent)say("No se pudo conectar. Probá de nuevo.")}
+ finally{b.disabled=false}
+});
+db.auth.onAuthStateChange((event,session)=>{
+ const before=user?.id;user=session?.user||null;
+ if(event=="PASSWORD_RECOVERY")recovering=true;
+ if(event=="INITIAL_SESSION"||event=="PASSWORD_RECOVERY"||before!=user?.id)setTimeout(render);
+});
+db.channel("orders").on("postgres_changes",{event:"*",schema:"public",table:"orders"},()=>{if(user&&tab!="home")render()}).subscribe();
+setInterval(()=>{if(user&&tab=="rider"&&!document.hidden&&!document.activeElement.matches("input,select"))render()},20000);
+</script>
+</body>
+</html>
